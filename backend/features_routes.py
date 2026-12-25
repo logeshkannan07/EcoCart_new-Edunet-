@@ -96,9 +96,52 @@ def compare_products():
     )
 
 
+SUBSTITUTE_GROUPS = {
+    "P002": "water_container",
+    "P015": "water_container",
+    "P052": "water_container",
+    "P007": "notebook_paper",
+    "P018": "notebook_paper",
+    "P011": "personal_audio",
+    "P027": "personal_audio",
+    "P021": "towels",
+    "P037": "towels",
+    "P082": "towels",
+    "P001": "everyday_topwear",
+    "P023": "everyday_topwear",
+    "P051": "everyday_topwear",
+    "P025": "bottomwear",
+    "P044": "bottomwear",
+    "P071": "bottomwear",
+    "P010": "coffee_mug",
+    "P060": "coffee_mug",
+    "P012": "bedsheet",
+    "P062": "bedsheet",
+    "P013": "laptop_stand",
+    "P063": "laptop_stand",
+    "P014": "wallet",
+    "P064": "wallet",
+    "P019": "lunchbox",
+    "P067": "lunchbox",
+    "P041": "carabiner",
+    "P086": "carabiner",
+    "P042": "belt",
+    "P087": "belt",
+    "P047": "camp_chair",
+    "P091": "camp_chair",
+    "P050": "laptop_sleeve",
+    "P094": "laptop_sleeve",
+}
+
+
+def _get_substitute_group(product_id: str) -> str:
+    pid = product_id.strip().upper()
+    return SUBSTITUTE_GROUPS.get(pid, f"unique_{pid}")
+
+
 @features_bp.route("/api/products/<string:product_id>/alternatives", methods=["GET"])
 def get_eco_alternatives(product_id: str):
-    """Recommend lower-carbon alternatives from products.csv."""
+    """Recommend lower-carbon alternatives from products.csv within the same substitute group."""
     pid = product_id.strip().upper()
     try:
         df = _load_products_df()
@@ -111,11 +154,14 @@ def get_eco_alternatives(product_id: str):
 
     target = target_rows.iloc[0]
     target_total = float(target["total_kg_co2e"])
+    target_group = _get_substitute_group(pid)
 
-    # Prefer same category first, otherwise any lower-emission product, excluding itself
-    candidates = df[(df["product_id"] != pid) & (df["total_kg_co2e"] < target_total)].copy()
-    same_cat = candidates[candidates["category"] == target["category"]]
-    pool = same_cat if not same_cat.empty else candidates
+    df["substitute_group"] = df["product_id"].astype(str).apply(_get_substitute_group)
+    pool = df[
+        (df["product_id"] != pid)
+        & (df["substitute_group"] == target_group)
+        & (df["total_kg_co2e"] < target_total)
+    ].copy()
 
     pool = pool.sort_values(by="total_kg_co2e", ascending=True).head(5)
 
@@ -147,7 +193,7 @@ def get_eco_alternatives(product_id: str):
             },
             "alternatives": alternatives,
             "message": (
-                "No lower-carbon alternative exists in the current dataset for this product."
+                "No lower-carbon alternatives found in this category."
                 if not alternatives
                 else f"Found {len(alternatives)} lower-carbon alternative(s)."
             ),
