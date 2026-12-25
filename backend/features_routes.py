@@ -205,26 +205,108 @@ def _escape_pdf_text(text: str) -> str:
     return str(text).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def _build_simple_pdf(lines: list[str]) -> bytes:
-    """Generate a valid single-page PDF 1.4 document with pure Python."""
-    content_lines = ["BT", "/F1 11 Tf", "50 760 Td", "16 TL"]
-    for idx, line in enumerate(lines):
-        escaped = _escape_pdf_text(line)
-        if idx == 0:
-            content_lines.append(f"({escaped}) Tj")
-        else:
-            content_lines.append(f"T* ({escaped}) Tj")
-    content_lines.append("ET")
-    stream_data = "\n".join(content_lines).encode("latin-1", errors="replace")
+def _build_styled_pdf(row, alternatives: list[dict]) -> bytes:
+    """Generate a structured, styled EcoCart Sustainability Analysis PDF (PDF 1.4)."""
+    cmds: list[str] = []
+
+    def rect(x: float, y: float, w: float, h: float, fill_rgb=None, stroke_rgb=None):
+        if fill_rgb:
+            cmds.append(f"{fill_rgb[0]:.3f} {fill_rgb[1]:.3f} {fill_rgb[2]:.3f} rg")
+        if stroke_rgb:
+            cmds.append(f"{stroke_rgb[0]:.3f} {stroke_rgb[1]:.3f} {stroke_rgb[2]:.3f} RG")
+        op = "B" if (fill_rgb and stroke_rgb) else ("f" if fill_rgb else "S")
+        cmds.append(f"{x:.1f} {y:.1f} {w:.1f} {h:.1f} re {op}")
+
+    def text(x: float, y: float, txt: str, size: int = 10, bold: bool = False, rgb=(0.11, 0.16, 0.13)):
+        font = "/F2" if bold else "/F1"
+        cmds.append(f"BT {font} {size} Tf {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg {x:.1f} {y:.1f} Td ({_escape_pdf_text(txt)}) Tj ET")
+
+    # 1. Header Banner (Dark Forest Green #145233)
+    rect(0, 722, 612, 70, fill_rgb=(0.078, 0.322, 0.200))
+    text(40, 764, "ECOCART - SUSTAINABLE SHOPPING ANALYZER", size=14, bold=True, rgb=(1, 1, 1))
+    text(40, 744, "Product Sustainability Analysis Report", size=11, bold=False, rgb=(0.90, 0.96, 0.93))
+    text(40, 729, f"Report #{row['id']}  |  Generated: {row['created_at']}  |  User: {row['user_name']}", size=8, rgb=(0.82, 0.92, 0.87))
+
+    # 2. Product Information Box
+    text(40, 696, "1. Product Information", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    rect(40, 606, 532, 82, fill_rgb=(0.97, 0.99, 0.98), stroke_rgb=(0.85, 0.90, 0.87))
+    text(52, 670, f"Product Name: {row['product_name']}", size=10, bold=True)
+    text(52, 652, f"Category: {row['category'] or 'N/A'}", size=9)
+    text(310, 652, f"Material: {row['material'] or 'N/A'}", size=9)
+    wt_str = f"{row['weight_kg']} kg" if row["weight_kg"] is not None else "N/A"
+    text(52, 634, f"Weight: {wt_str}", size=9)
+    text(310, 634, f"Source: {row['source'] or 'EcoCart Analyzer'}", size=9)
+    text(52, 616, f"Route: {row['manufacturing_location'] or 'N/A'} -> {row['delivery_location'] or 'N/A'} ({row['transport_distance_km'] or 0} km, {row['transport_mode'] or 'N/A'})", size=9)
+
+    # 3. Carbon Footprint Summary Cards
+    text(40, 582, "2. Carbon Footprint Summary", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    mfg = float(row["manufacturing_kg_co2e"])
+    trans = float(row["transport_kg_co2e"])
+    tot = float(row["total_kg_co2e"])
+
+    rect(40, 518, 168, 56, fill_rgb=(0.96, 0.98, 0.97), stroke_rgb=(0.85, 0.90, 0.87))
+    text(50, 554, "Manufacturing Emissions", size=9, rgb=(0.35, 0.43, 0.39))
+    text(50, 532, f"{mfg:.3f} kg CO2e", size=13, bold=True)
+
+    rect(222, 518, 168, 56, fill_rgb=(0.96, 0.98, 0.97), stroke_rgb=(0.85, 0.90, 0.87))
+    text(232, 554, "Transportation Emissions", size=9, rgb=(0.35, 0.43, 0.39))
+    text(232, 532, f"{trans:.3f} kg CO2e", size=13, bold=True)
+
+    rect(404, 518, 168, 56, fill_rgb=(0.90, 0.96, 0.93), stroke_rgb=(0.078, 0.322, 0.200))
+    text(414, 554, "Total Carbon Footprint", size=9, bold=True, rgb=(0.078, 0.322, 0.200))
+    text(414, 532, f"{tot:.3f} kg CO2e", size=14, bold=True, rgb=(0.078, 0.322, 0.200))
+
+    # 4. Emissions Breakdown Bar Chart
+    text(40, 494, "3. Emissions Breakdown", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    denom = tot if tot > 0 else 1.0
+    mfg_pct = (mfg / denom) * 100.0
+    trans_pct = (trans / denom) * 100.0
+    bar_w = 532.0
+    mfg_w = max(2.0, bar_w * (mfg / denom))
+    trans_w = max(0.0, bar_w - mfg_w)
+    rect(40, 466, mfg_w, 16, fill_rgb=(0.220, 0.631, 0.412))
+    if trans_w > 0:
+        rect(40 + mfg_w, 466, trans_w, 16, fill_rgb=(0.169, 0.424, 0.690))
+    text(40, 448, f"Manufacturing: {mfg_pct:.1f}% ({mfg:.3f} kg CO2e)   |   Transportation: {trans_pct:.1f}% ({trans:.3f} kg CO2e)", size=9)
+
+    # 5. Sustainability Assessment
+    text(40, 420, "4. Sustainability Assessment", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    dominant = "manufacturing material" if mfg >= trans else "transportation"
+    text(40, 402, f"Primary emission driver: {dominant} ({max(mfg_pct, trans_pct):.1f}% of total {tot:.3f} kg CO2e).", size=9)
+
+    # 6. Eco-Friendly Alternatives
+    text(40, 372, "5. Eco-Friendly Alternatives", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    if not alternatives:
+        text(40, 354, "No lower-carbon alternatives found in this category.", size=9, rgb=(0.35, 0.43, 0.39))
+        y_cursor = 326
+    else:
+        y_cursor = 354
+        for alt in alternatives[:3]:
+            text(48, y_cursor, f"- {alt['product_id']} {alt['product_name']}: {alt['total_kg_co2e']:.3f} kg CO2e (saves {alt['reduction_kg_co2e']:.3f} kg / {alt['reduction_pct']}%)", size=9)
+            y_cursor -= 16
+        y_cursor -= 10
+
+    # 7. Calculation Methodology & Disclaimer
+    text(40, y_cursor, "6. Calculation Methodology & Disclaimer", size=12, bold=True, rgb=(0.078, 0.322, 0.200))
+    text(40, y_cursor - 18, "Manufacturing = weight (kg) * material factor | Transport = (weight * distance * mode factor) / 1000", size=8)
+    text(40, y_cursor - 34, "Disclaimer: Educational prototype estimates only; not scientifically verified Life Cycle Assessments (LCAs).", size=8, rgb=(0.35, 0.43, 0.39))
+
+    # 8. Footer
+    rect(0, 0, 612, 34, fill_rgb=(0.96, 0.98, 0.97))
+    text(40, 12, "ECOCART - SUSTAINABLE SHOPPING ANALYZER", size=8, bold=True, rgb=(0.078, 0.322, 0.200))
+    text(515, 12, "Page 1 of 1", size=8, rgb=(0.35, 0.43, 0.39))
+
+    stream_data = "\n".join(cmds).encode("latin-1", errors="replace")
 
     objects = [
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
         b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n",
         f"4 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("ascii")
         + stream_data
         + b"\nendstream\nendobj\n",
         b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        b"6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n",
     ]
 
     pdf = bytearray(b"%PDF-1.4\n")
@@ -270,35 +352,35 @@ def download_analysis_pdf(analysis_id: int):
     if row["user_id"] != user["id"] and user["role"] != "admin":
         return jsonify({"error": "Unauthorized access to this analysis report."}), 403
 
-    lines = [
-        "EcoCart - Product Carbon Footprint Analysis Report",
-        "------------------------------------------------------------",
-        f"Report ID: #{row['id']}",
-        f"User: {row['user_name']} ({row['user_email']})",
-        f"Analysis Date: {row['created_at']}",
-        "",
-        "Product Information:",
-        f"  Product Name: {row['product_name']}",
-        f"  Category: {row['category'] or 'N/A'}",
-        f"  Material: {row['material'] or 'N/A'}",
-        f"  Weight: {row['weight_kg'] if row['weight_kg'] is not None else 'N/A'} kg",
-        f"  Route: {row['manufacturing_location'] or 'N/A'} -> {row['delivery_location'] or 'N/A'}",
-        f"  Transport: {row['transport_distance_km'] or 0} km via {row['transport_mode'] or 'N/A'}",
-        "",
-        "Carbon Footprint Breakdown (kg CO2e):",
-        f"  Manufacturing Emissions: {row['manufacturing_kg_co2e']} kg CO2e",
-        f"  Transportation Emissions: {row['transport_kg_co2e']} kg CO2e",
-        f"  Total Estimated Footprint: {row['total_kg_co2e']} kg CO2e",
-        f"  Source: {row['source'] or 'EcoCart Analyzer'}",
-        "",
-        "Environmental Recommendations:",
-        "  - Prefer recycled or low-impact materials (e.g., Bamboo, Recycled Paper).",
-        "  - Choose Sea or Rail transport over Air freight where possible.",
-        "",
-        "Disclaimer: Prototype estimates for educational use only, not verified LCAs.",
-    ]
+    alternatives = []
+    try:
+        df = _load_products_df()
+        matches = df[df["product_name"].astype(str).str.lower() == str(row["product_name"]).strip().lower()]
+        if not matches.empty:
+            pid = str(matches.iloc[0]["product_id"])
+            target_total = float(matches.iloc[0]["total_kg_co2e"])
+            target_group = _get_substitute_group(pid)
+            df["substitute_group"] = df["product_id"].astype(str).apply(_get_substitute_group)
+            pool = df[
+                (df["product_id"] != pid)
+                & (df["substitute_group"] == target_group)
+                & (df["total_kg_co2e"] < target_total)
+            ].sort_values(by="total_kg_co2e", ascending=True).head(3)
+            for _, alt_row in pool.iterrows():
+                alt_tot = float(alt_row["total_kg_co2e"])
+                red = round(target_total - alt_tot, 3)
+                pct = round((red / target_total) * 100.0, 1) if target_total > 0 else 0.0
+                alternatives.append({
+                    "product_id": str(alt_row["product_id"]),
+                    "product_name": str(alt_row["product_name"]),
+                    "total_kg_co2e": alt_tot,
+                    "reduction_kg_co2e": red,
+                    "reduction_pct": pct,
+                })
+    except Exception:
+        alternatives = []
 
-    pdf_bytes = _build_simple_pdf(lines)
+    pdf_bytes = _build_styled_pdf(row, alternatives)
     return Response(
         pdf_bytes,
         mimetype="application/pdf",
